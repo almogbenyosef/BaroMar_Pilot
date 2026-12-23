@@ -15,8 +15,8 @@ async function keyFromPassword(pw, salt) {
   const base = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: ITER, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, true, ['decrypt']);
 }
-async function unpack(key) {
-  const buf = await packed; const iv = buf.subarray(16, 28);
+async function unpack(key, data) {
+  const buf = data || await packed; const iv = buf.subarray(16, 28);
   const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, buf.subarray(28));   // throws on a wrong key
   const raw = new Uint8Array(await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   const hlen = new DataView(raw.buffer, raw.byteOffset).getUint32(0, true);
@@ -42,8 +42,11 @@ function serve(files) {
   return urls;
 }
 
-async function start(files) {
-  const urls = serve(files);
+async function start(files, key) {
+  const urls = serve(files); let extra = null;
+  // the pictures of the PDF pages are in their own file: read only when someone makes a PDF
+  window.__more = () => extra || (extra = fetch('secure-pdf.bin', { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error('missing'); return r.arrayBuffer(); })
+    .then((b) => unpack(key, new Uint8Array(b))).then((f) => { Object.assign(files, f); }).catch((e) => { extra = null; throw e; }));
   $('gate').classList.add('open');
   setTimeout(() => $('gate').remove(), 600);
   await import(urls['app.js']);
@@ -51,10 +54,10 @@ async function start(files) {
 
 async function tryStored() {
   const k = store.get(); if (!k) return false;
-  let files;
-  try { const key = await crypto.subtle.importKey('raw', b64.from(k), 'AES-GCM', true, ['decrypt']); files = await unpack(key); }
+  let files, key;
+  try { key = await crypto.subtle.importKey('raw', b64.from(k), 'AES-GCM', true, ['decrypt']); files = await unpack(key); }
   catch { store.del(); return false; }
-  await start(files); return true;
+  await start(files, key); return true;
 }
 
 $('gate-form').addEventListener('submit', async (e) => {
@@ -66,7 +69,7 @@ $('gate-form').addEventListener('submit', async (e) => {
     const key = await keyFromPassword(pw, salt);
     const files = await unpack(key);                       // throws on a wrong password
     if ($('gate-remember').checked) store.set(b64.to(new Uint8Array(await crypto.subtle.exportKey('raw', key))));
-    await start(files);
+    await start(files, key);
   } catch (err) {
     $('gate-err').hidden = false; $('gate-err').textContent = String(err && err.message) === 'missing' ? 'The protected files are missing from this site.' : 'That password did not open the presentation.';
     btn.disabled = false; btn.textContent = 'Open'; $('gate-pw').select();
